@@ -28,7 +28,7 @@ Invoke `agent-hud` whenever the user wants to analyze, debug, simulate, or visua
    ```bash
    node plugin/cli.mjs --demo --json
    ```
-   Run local agent trace, SKILL.md trigger-conflict, and guardrail diff analysis.
+   Prints the current git branch and the workbench URL (text, or JSON with `--json`). The trace, SKILL.md trigger-conflict and guardrail diff analyses run in the web workbench.
 2. **Interactive Visual Inspection:**
    Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/agent-hud/ (supports URL-hash state sharing, built-in realistic presets, `Cmd/Ctrl + K` command palette, and JSON/Markdown/config exports).
 3. **Structured Output:**

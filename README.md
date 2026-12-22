@@ -27,3 +27,17 @@ flowchart LR
   SK[SKILL.md Frontmatter] --> TOPO[Trigger Conflict Graph]
   DIFF[Proposed Patch + CLAUDE.md] --> LINT[Karpathy Guardrail Linter + Token Flamegraph]
 ```
+
+## Guardrail Linter Scope Rules
+- An allowed path matches a diff file when it is the same path or a trailing path segment of it: `rateLimit.ts` and `src/rateLimit.ts` both match `src/rateLimit.ts`, but `a.ts` does not match `src/data.ts`.
+- File headers are read from `--- `/`+++ ` pairs, with or without `a/`/`b/` prefixes and with trailing timestamps ignored. Deleting a file (`+++ /dev/null`) counts as touching it.
+- Skill trigger keywords are compared case-insensitively, and repeated keywords inside one skill count once.
+
+## Development
+Requires Node.js 20.19+ or 22.12+ (Vite 8).
+```bash
+npm ci
+npm test          # vitest
+npm run typecheck
+npm run build     # static workbench in dist/
+```

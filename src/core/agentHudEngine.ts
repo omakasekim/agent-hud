@@ -91,13 +91,19 @@ export const DEMO_SKILLS: SkillNode[] = [
   { id: 'sk-matt', name: 'mattpocock/ts-strict', source: 'mattpocock/skills', triggers: ['typescript', 'types', 'generics', 'refactor'], tools: ['edit_file'], handoffs: [], x: 670, y: 210 },
 ];
 
+/** Lowercases, trims and de-duplicates trigger keywords so "Test" and "test" collide once. */
+function normalizeTriggers(triggers: string[]): string[] {
+  return [...new Set(triggers.map((t) => t.trim().toLowerCase()).filter(Boolean))];
+}
+
 export function detectSkillConflicts(skills: SkillNode[]): SkillConflict[] {
   const conflicts: SkillConflict[] = [];
   for (let i = 0; i < skills.length; i++) {
     for (let j = i + 1; j < skills.length; j++) {
       const a = skills[i];
       const b = skills[j];
-      const shared = a.triggers.filter((t) => b.triggers.includes(t));
+      const bTriggers = new Set(normalizeTriggers(b.triggers));
+      const shared = normalizeTriggers(a.triggers).filter((t) => bTriggers.has(t));
       if (shared.length > 0) {
         conflicts.push({
           id: `${a.id}::${b.id}`,
@@ -123,6 +129,22 @@ export interface GuardrailFinding {
   detail: string;
 }
 
+const DEV_NULL = '/dev/null';
+
+/** Path from a "--- a/x" / "+++ b/x" header; drops the a/ b/ prefix and any tab-separated timestamp. */
+function parseHeaderPath(header: string): string {
+  const raw = header.slice(4).split('\t')[0].trim();
+  if (raw === DEV_NULL) return DEV_NULL;
+  return raw.replace(/^[ab]\//, '');
+}
+
+/** True when `file` is `allowed` or ends with "/" + `allowed` (path-boundary suffix match). */
+function isInScope(file: string, allowed: string): boolean {
+  const af = allowed.trim().replace(/^\.\//, '');
+  if (!af) return false;
+  return file === af || file.endsWith(`/${af}`);
+}
+
 export function lintDiffAgainstGuardrails(diffText: string, allowedFiles: string[]): {
   score: number;
   findings: GuardrailFinding[];
@@ -133,11 +155,17 @@ export function lintDiffAgainstGuardrails(diffText: string, allowedFiles: string
   let addedLines = 0;
   let currentFile = '';
 
-  for (const line of lines) {
-    const fm = /^\+\+\+\s+b\/(.+)$/.exec(line);
-    if (fm) {
-      currentFile = fm[1].trim();
-      if (allowedFiles.length > 0 && !allowedFiles.some((af) => currentFile.endsWith(af))) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // A file header is a "--- old" line directly followed by "+++ new". Checking the pair
+    // (instead of any line starting with "+++") keeps added content such as "++i;" counted.
+    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+      const oldPath = parseHeaderPath(line);
+      const newPath = parseHeaderPath(lines[i + 1]);
+      i += 1;
+      // Deleted files have "+++ /dev/null"; new files have "--- /dev/null".
+      currentFile = (newPath !== DEV_NULL ? newPath : oldPath) || currentFile;
+      if (allowedFiles.length > 0 && !allowedFiles.some((af) => isInScope(currentFile, af))) {
         findings.push({
           id: `scope_${currentFile}`,
           rule: 'CLAUDE.md: Touch Only Requested Files',
@@ -147,7 +175,7 @@ export function lintDiffAgainstGuardrails(diffText: string, allowedFiles: string
       }
       continue;
     }
-    if (line.startsWith('+') && !line.startsWith('+++')) {
+    if (line.startsWith('+')) {
       addedLines += 1;
       if (/class\s+\w*(Factory|Manager|Abstract|BaseStrategy|ProviderWrapper)/.test(line)) {
         findings.push({
@@ -212,3 +240,14 @@ export const DEFAULT_FLAME_SEGMENTS: FlameSegment[] = [
   { id: 'f4', label: 'Unpruned Bash / Test Stdout', tokens: 34200, color: '#f43f5e', prunable: true },
   { id: 'f5', label: 'Active Code Context', tokens: 16800, color: '#10b981', prunable: false },
 ];
+
+export const HUD_MODES = ['trace', 'skills', 'guardrail'] as const;
+export type HudMode = (typeof HUD_MODES)[number];
+
+/** Validates state decoded from a share-link hash, falling back to defaults for unknown values. */
+export function resolveShareState(raw: unknown): { mode: HudMode; sessionId: string } {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const mode = HUD_MODES.find((m) => m === obj.mode) ?? 'trace';
+  const session = HUD_SESSIONS.find((s) => s.id === obj.sessionId) ?? HUD_SESSIONS[0];
+  return { mode, sessionId: session.id };
+}

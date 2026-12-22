@@ -18,17 +18,19 @@ import {
   detectSkillConflicts,
   HUD_SESSIONS,
   lintDiffAgainstGuardrails,
+  resolveShareState,
   SAMPLE_GUARDRAIL_DIFF,
+  type HudMode,
   type SkillNode,
 } from './core/agentHudEngine.ts';
 import { decodeHashState, WorkbenchShell } from './components/WorkbenchShell.tsx';
 
-type Mode = 'trace' | 'skills' | 'guardrail';
+type Mode = HudMode;
 
 export function App() {
-  const initial = useMemo(() => decodeHashState<{ mode?: Mode; sessionId?: string }>(), []);
-  const [mode, setMode] = useState<Mode>(initial?.mode ?? 'trace');
-  const [sessionId, setSessionId] = useState<string>(initial?.sessionId ?? HUD_SESSIONS[0].id);
+  const initial = useMemo(() => resolveShareState(decodeHashState()), []);
+  const [mode, setMode] = useState<Mode>(initial.mode);
+  const [sessionId, setSessionId] = useState<string>(initial.sessionId);
   const [stepIdx, setStepIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [copiedPatch, setCopiedPatch] = useState(false);
