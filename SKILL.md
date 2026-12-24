@@ -1,35 +1,32 @@
 ---
 name: agent-hud
 description: >
-  Universal AI coding agent mission control: action & reverse-engineering trace HUD, SKILL.md conflict graph, Karpathy/CLAUDE.md diff linter, and prunable context flamegraph.
+  Checks a diff for files outside the requested scope, finds format problems and overlaps in SKILL.md files, and summarises Claude Code transcripts with patches that undo recorded edits. Use before handing over a change, when skills compete with each other, or to see what a past session did.
 license: MIT
 ---
 
 # agent-hud
 
-Inspects OpenClaw, OpenCode, and REA Mach-O/pseudo-C traces with 1-click unified revert patches, detects overlapping SKILL.md triggers, and enforces minimal-diff agent guardrails.
+Run the commands from a clone of https://github.com/omakasekim/agent-hud (Node.js 22.18 or newer, no install step). They write no files and use no network.
 
-- **Live Interactive Workbench:** https://omakasekim.github.io/agent-hud/
-- **Repository:** https://github.com/omakasekim/agent-hud
-- **Category:** AI & Agents · **Deliverable:** Agent Skill + CLI + Web
-- **Ecosystems:** `openclaw`, `opencode`, `anthropic/skills`, `karpathy-guidelines`, `rea`
-- **Stack:** Agent SKILL.md, Node CLI, React, TypeScript
+## Before handing over a change
+```bash
+git diff | node plugin/cli.mjs lint --allow src/feature/ --allow test/feature.test.ts --json
+```
+Allow the files the user asked for. Exit code 1 means that other files are touched: undo those edits or explain them. Warnings (wrapper classes, debug output, more than 40 added lines) are hints to look at, not errors.
 
-## When to Use This Skill
-Invoke `agent-hud` whenever the user wants to analyze, debug, simulate, or visualize workflows related to **AI & Agents** (openclaw, opencode, anthropic/skills, karpathy-guidelines, rea).
+## When skills compete or do not load
+```bash
+node plugin/cli.mjs skills path/to/skills --json
+```
+Fix the listed problems first, then names used twice. An overlap means that two descriptions share many words: read both and make clear when each applies.
 
-## Modes & Capabilities
-- **Action & RE Trace HUD**
-- **Skill Conflict Topology**
-- **Guardrail & Flamegraph**
+## What a session did
+```bash
+node plugin/cli.mjs trace session.jsonl
+node plugin/cli.mjs trace session.jsonl --revert | git apply --check
+```
+`--revert` covers edits made with the edit and write tools, not those made by shell commands. Apply it only after the user agrees.
 
-## Operating Workflow
-1. **Local CLI / Companion Execution:**
-   ```bash
-   node plugin/cli.mjs --demo --json
-   ```
-   Prints the current git branch and the workbench URL (text, or JSON with `--json`). The trace, SKILL.md trigger-conflict and guardrail diff analyses run in the web workbench.
-2. **Interactive Visual Inspection:**
-   Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/agent-hud/ (supports URL-hash state sharing, built-in realistic presets, `Cmd/Ctrl + K` command palette, and JSON/Markdown/config exports).
-3. **Structured Output:**
-   Summarize concrete findings, diagnostics, and copy-pasteable remediation commands concisely so the user can act immediately without manual guesswork.
+## In the browser
+https://omakasekim.github.io/agent-hud/ shows the same with graphs. Sessions and token figures marked as example data are invented.

@@ -1,15 +1,19 @@
 export interface HudStep {
   id: string;
-  agent: 'openclaw' | 'rea' | 'opencode';
+  agent: string;
   action: string;
   target: string;
   outcome: 'ok' | 'warn' | 'fail';
   tokens: number;
   durationMs: number;
-  stateKind: 'dom' | 'disasm' | 'diff';
+  stateKind: 'dom' | 'disasm' | 'diff' | 'result';
   statePreview: string;
   beforeSnippet?: string;
   afterSnippet?: string;
+  /** Line at which the snippets begin in the file; 1 if not given. */
+  startLine?: number;
+  /** Ready patch, for steps read from a transcript. */
+  revertPatch?: string;
 }
 
 export interface HudSessionPreset {
@@ -46,20 +50,34 @@ export const HUD_SESSIONS: HudSessionPreset[] = [
     name: 'opencode Parallel Multi-File Refactor',
     ecosystem: 'opencode · claw-code · superpowers',
     steps: [
-      { id: 'o1', agent: 'opencode', action: 'Parallel Edit (worker-1)', target: 'src/rateLimit.ts', outcome: 'ok', tokens: 2240, durationMs: 310, stateKind: 'diff', statePreview: 'Switched fixed window -> atomic Lua ZSET', beforeSnippet: 'const count = await redis.incr(key);', afterSnippet: 'const rem = await redis.eval(SLIDING_LUA, 1, key, now, max);' },
+      { id: 'o1', agent: 'opencode', action: 'Parallel Edit (worker-1)', target: 'src/rateLimit.ts', outcome: 'ok', tokens: 2240, durationMs: 310, stateKind: 'diff', statePreview: 'Switched fixed window -> atomic Lua ZSET', startLine: 12, beforeSnippet: 'export async function check(key: string, now: number, max: number) {\n  const rem = await redis.incr(key);\n  return rem <= max;', afterSnippet: 'export async function check(key: string, now: number, max: number) {\n  const rem = await redis.eval(SLIDING_LUA, 1, key, now, max);\n  return rem <= max;' },
       { id: 'o2', agent: 'opencode', action: 'Run Verification Suite', target: 'vitest run', outcome: 'fail', tokens: 1590, durationMs: 740, stateKind: 'diff', statePreview: 'FAIL expected 429, received 200 (missing ARGV[3])' },
-      { id: 'o3', agent: 'opencode', action: 'Fix Lua Argument Count', target: 'src/rateLimit.ts', outcome: 'ok', tokens: 1380, durationMs: 240, stateKind: 'diff', statePreview: 'Passed crypto.randomUUID() as ARGV[3]', beforeSnippet: 'const rem = await redis.eval(SLIDING_LUA, 1, key, now, max);', afterSnippet: 'const rem = await redis.eval(SLIDING_LUA, 1, key, now, max, reqId);' },
+      { id: 'o3', agent: 'opencode', action: 'Fix Lua Argument Count', target: 'src/rateLimit.ts', outcome: 'ok', tokens: 1380, durationMs: 240, stateKind: 'diff', statePreview: 'Passed crypto.randomUUID() as ARGV[3]', startLine: 12, beforeSnippet: 'export async function check(key: string, now: number, max: number) {\n  const rem = await redis.eval(SLIDING_LUA, 1, key, now, max);\n  return rem <= max;', afterSnippet: 'export async function check(key: string, now: number, max: number) {\n  const rem = await redis.eval(SLIDING_LUA, 1, key, now, max, crypto.randomUUID());\n  return rem <= max;' },
     ],
   },
 ];
 
+/** A patch for `git apply` that undoes a step. Lines that both snippets begin or end with become its context. */
 export function buildRevertPatch(step: HudStep): string {
-  if (!step.beforeSnippet || !step.afterSnippet) {
-    return `# Step "${step.action}" did not modify a text file (stateKind=${step.stateKind}).`;
+  if (step.revertPatch) return step.revertPatch;
+  if (step.beforeSnippet === undefined || step.afterSnippet === undefined) {
+    return `# Step "${step.action}" has no recorded text edit to undo.`;
   }
-  const delLines = step.afterSnippet.split('\n').map((l) => `-${l}`);
-  const addLines = step.beforeSnippet.split('\n').map((l) => `+${l}`);
-  return [`--- a/${step.target}`, `+++ b/${step.target}`, `@@ -1,${delLines.length} +1,${addLines.length} @@`, ...delLines, ...addLines].join('\n');
+  const before = step.beforeSnippet.split('\n');
+  const after = step.afterSnippet.split('\n');
+  const shorter = Math.min(before.length, after.length);
+  let head = 0;
+  while (head < shorter && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < shorter - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const start = step.startLine ?? 1;
+  const lines = [
+    ...after.slice(0, head).map((l) => ` ${l}`),
+    ...after.slice(head, after.length - tail).map((l) => `-${l}`),
+    ...before.slice(head, before.length - tail).map((l) => `+${l}`),
+    ...after.slice(after.length - tail).map((l) => ` ${l}`),
+  ];
+  return [`--- a/${step.target}`, `+++ b/${step.target}`, `@@ -${start},${after.length} +${start},${before.length} @@`, ...lines, ''].join('\n');
 }
 
 export interface SkillNode {
@@ -131,87 +149,146 @@ export interface GuardrailFinding {
 
 const DEV_NULL = '/dev/null';
 
-/** Path from a "--- a/x" / "+++ b/x" header; drops the a/ b/ prefix and any tab-separated timestamp. */
-function parseHeaderPath(header: string): string {
-  const raw = header.slice(4).split('\t')[0].trim();
-  if (raw === DEV_NULL) return DEV_NULL;
-  return raw.replace(/^[ab]\//, '');
+/** Undoes git's quoting of unusual paths: "a/caf\303\251.txt". */
+function unquotePath(raw: string): string {
+  const m = /^"((?:\\.|[^"\\])*)"/.exec(raw);
+  if (!m) return raw.split('\t')[0].trimEnd();
+  const bytes: number[] = [];
+  const simple: Record<string, number> = { n: 10, t: 9, r: 13, a: 7, b: 8, v: 11, f: 12 };
+  for (const [part] of m[1].matchAll(/\\[0-7]{3}|\\.|[^\\]+/g)) {
+    if (/^\\[0-7]/.test(part)) bytes.push(parseInt(part.slice(1), 8));
+    else if (part[0] === '\\') bytes.push(simple[part[1]] ?? part.charCodeAt(1));
+    else bytes.push(...new TextEncoder().encode(part));
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
-/** True when `file` is `allowed` or ends with "/" + `allowed` (path-boundary suffix match). */
+/** "a/x" and "b/x" lose their prefix; "x" and "x" from --no-prefix stay, also when x begins with "a/". */
+function dropPrefixes(from: string, to: string): [string, string] {
+  const [a, b] = [/^([a-z])\/(.+)$/s.exec(from), /^([a-z])\/(.+)$/s.exec(to)];
+  if (from === DEV_NULL) return [from, b && 'ab'.includes(b[1]) ? b[2] : to];
+  if (to === DEV_NULL) return [a && 'ab'.includes(a[1]) ? a[2] : from, to];
+  return a && b && a[1] !== b[1] ? [a[2], b[2]] : [from, to];
+}
+
+/** Both paths of a "diff --git" line, when they can be told apart: they are equal except for a rename. */
+function gitHeaderPaths(rest: string): [string, string] | null {
+  const quoted = /^("(?:\\.|[^"\\])*"|\S+) ("(?:\\.|[^"\\])*"|\S+)$/.exec(rest);
+  if (quoted) return dropPrefixes(unquotePath(quoted[1]), unquotePath(quoted[2]));
+  const half = (rest.length - 1) / 2;
+  const [from, to] = [rest.slice(0, half), rest.slice(half + 1)];
+  const plain = dropPrefixes(from, to);
+  return Number.isInteger(half) && rest[half] === ' ' && plain[0] === plain[1] ? plain : null;
+}
+
+export interface DiffFile {
+  /** Every path the change touches: two for a rename. */
+  paths: string[];
+  added: string[];
+}
+
+/** Files of a unified or git diff, also those without text lines: renames, mode changes, binary files. */
+export function parseDiffFiles(diffText: string): DiffFile[] {
+  const lines = diffText.split(/\r?\n/);
+  const files: DiffFile[] = [];
+  let git: [string, string] | null = null;
+  let current: DiffFile | undefined;
+  let oldLeft = 0;
+  let newLeft = 0;
+  const setPaths = (from: string, to: string) => {
+    if (current) current.paths = [...new Set([from, to].filter((p) => p !== DEV_NULL && p !== ''))];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const next = lines[i + 1] ?? '';
+    // Hunk lengths decide what is content: a removed "-- x" and an added "++ y" look like a file header.
+    // A header inside a hunk means that the lengths are wrong, as in many hand-written diffs.
+    const inHunk = (oldLeft > 0 || newLeft > 0) && !line.startsWith('@@ ') && !line.startsWith('diff --git ') && !(line.startsWith('--- ') && next.startsWith('+++ ') && lines[i + 2]?.startsWith('@@ -'));
+    if (inHunk) {
+      if (line.startsWith('+')) current?.added.push(line.slice(1));
+      if (!line.startsWith('+') && !line.startsWith('\\')) oldLeft--;
+      if (!line.startsWith('-') && !line.startsWith('\\')) newLeft--;
+      continue;
+    }
+    oldLeft = newLeft = 0;
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      if (!current) files.push((current = { paths: [], added: [] }));
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+    } else if (/^diff --(?:git|cc|combined) /.test(line)) {
+      git = line.startsWith('diff --git ') ? gitHeaderPaths(line.slice(11)) : null;
+      files.push((current = { paths: [], added: [] }));
+      if (git) setPaths(...git);
+      else if (!line.startsWith('diff --git ')) setPaths(unquotePath(line.replace(/^diff --\w+ /, '')), '');
+    } else if (current && /^(?:rename|copy) (?:from|to) /.test(line)) {
+      // A copy leaves its source as it was.
+      const path = unquotePath(line.replace(/^\w+ \w+ /, ''));
+      if (line.startsWith('rename from ')) current.paths = [path];
+      else if (line.startsWith('rename to ')) current.paths = [...new Set([...current.paths.slice(0, 1), path])];
+      else if (line.startsWith('copy to ')) current.paths = [path];
+    } else if (line.startsWith('--- ') && next.startsWith('+++ ')) {
+      const [from, to] = [unquotePath(line.slice(4)), unquotePath(next.slice(4))];
+      // Inside a git diff these lines name the file that "diff --git" has opened.
+      if (!git || current?.added.length || !current) {
+        if (!current || current.added.length || current.paths.length) files.push((current = { paths: [], added: [] }));
+        setPaths(...dropPrefixes(from, to));
+      }
+      git = null;
+      i++;
+    } else if (line.startsWith('+')) {
+      current?.added.push(line.slice(1));
+    }
+  }
+  return files;
+}
+
+/** An allowed entry is a file, the end of a path at a "/", or a folder when it ends with "/". */
 function isInScope(file: string, allowed: string): boolean {
   const af = allowed.trim().replace(/^\.\//, '');
   if (!af) return false;
+  if (af.endsWith('/')) return file.startsWith(af);
   return file === af || file.endsWith(`/${af}`);
 }
+
+const PENALTY = { error: 28, warn: 14 };
+export const LARGE_DIFF_LINES = 40;
 
 export function lintDiffAgainstGuardrails(diffText: string, allowedFiles: string[]): {
   score: number;
   findings: GuardrailFinding[];
   addedLines: number;
+  files: number;
 } {
-  const lines = diffText.replace(/\r\n/g, '\n').split('\n');
+  const files = parseDiffFiles(diffText);
   const findings: GuardrailFinding[] = [];
+  const add = (rule: string, severity: GuardrailFinding['severity'], detail: string) => findings.push({ id: `g${findings.length}`, rule, severity, detail });
   let addedLines = 0;
-  let currentFile = '';
+  const outside = new Set<string>();
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // A file header is a "--- old" line directly followed by "+++ new". Checking the pair
-    // (instead of any line starting with "+++") keeps added content such as "++i;" counted.
-    if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
-      const oldPath = parseHeaderPath(line);
-      const newPath = parseHeaderPath(lines[i + 1]);
-      i += 1;
-      // Deleted files have "+++ /dev/null"; new files have "--- /dev/null".
-      currentFile = (newPath !== DEV_NULL ? newPath : oldPath) || currentFile;
-      if (allowedFiles.length > 0 && !allowedFiles.some((af) => isInScope(currentFile, af))) {
-        findings.push({
-          id: `scope_${currentFile}`,
-          rule: 'CLAUDE.md: Touch Only Requested Files',
-          severity: 'error',
-          detail: `Unrequested edit detected in "${currentFile}" (allowed scope: ${allowedFiles.join(', ')}).`,
-        });
+  for (const file of files) {
+    const name = file.paths.at(-1) ?? 'diff';
+    if (allowedFiles.length > 0) for (const path of file.paths) if (!allowedFiles.some((af) => isInScope(path, af))) outside.add(path);
+    addedLines += file.added.length;
+    for (const line of file.added) {
+      const shown = line.trim().slice(0, 64);
+      if (!/\.(?:md|mdx|txt|rst)$/i.test(name) && /\bclass\s+\w{0,80}?(?:Factory|Manager|Abstract|BaseStrategy|ProviderWrapper)/.test(line)) {
+        add('Karpathy Rule: Avoid Premature Abstractions', 'warn', `Wrapper or factory class added in ${name}: "${shown}"`);
       }
-      continue;
-    }
-    if (line.startsWith('+')) {
-      addedLines += 1;
-      if (/class\s+\w*(Factory|Manager|Abstract|BaseStrategy|ProviderWrapper)/.test(line)) {
-        findings.push({
-          id: `abs_${addedLines}`,
-          rule: 'Karpathy Rule: Avoid Premature Abstractions',
-          severity: 'warn',
-          detail: `Speculative wrapper/factory introduced: "${line.slice(1).trim().slice(0, 64)}"`,
-        });
-      }
-      if (/TODO|FIXME|console\.log\(/.test(line)) {
-        findings.push({
-          id: `dbg_${addedLines}`,
-          rule: 'Hygiene: No Stray Debug Logs / TODOs',
-          severity: 'warn',
-          detail: `Debug artifact added in ${currentFile || 'diff'}: "${line.slice(1).trim().slice(0, 64)}"`,
-        });
-      }
+      if (/\b(?:TODO|FIXME)\b|\bconsole\.log\(/.test(line)) add('Hygiene: No Stray Debug Logs / TODOs', 'warn', `Debug output or open note added in ${name}: "${shown}"`);
     }
   }
+  for (const path of outside) add('CLAUDE.md: Touch Only Requested Files', 'error', `Unrequested edit detected in "${path}" (allowed scope: ${allowedFiles.join(', ')}).`);
+  if (addedLines > LARGE_DIFF_LINES) add('Karpathy Rule: Surgical Minimal Diff', 'warn', `The patch adds ${addedLines} lines (more than ${LARGE_DIFF_LINES}); check that all of them are needed.`);
+  findings.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'error' ? -1 : 1));
 
-  if (addedLines > 40) {
-    findings.push({
-      id: 'bloat',
-      rule: 'Karpathy Rule: Surgical Minimal Diff',
-      severity: 'warn',
-      detail: `Patch adds ${addedLines} lines for a targeted bugfix — check for unnecessary rewrites.`,
-    });
-  }
-
-  const penalty = findings.reduce((s, f) => s + (f.severity === 'error' ? 28 : 14), 0);
-  return { score: Math.max(15, 100 - penalty), findings, addedLines };
+  const penalty = findings.reduce((sum, f) => sum + PENALTY[f.severity], 0);
+  return { score: Math.max(0, 100 - penalty), findings, addedLines, files: files.length };
 }
 
 export const SAMPLE_GUARDRAIL_DIFF = `--- a/src/rateLimit.ts
 +++ b/src/rateLimit.ts
-@@ -1,4 +1,11 @@
+@@ -1,3 +1,7 @@
 +export abstract class AbstractRateLimitFactory {
 +  abstract createStrategy(): unknown;
 +}
@@ -221,7 +298,7 @@ export const SAMPLE_GUARDRAIL_DIFF = `--- a/src/rateLimit.ts
  }
 --- a/README.md
 +++ b/README.md
-@@ -1,2 +1,4 @@
+@@ -1,1 +1,2 @@
  # Rate Limiter
 +Unrequested formatting rewrite of documentation...`;
 
@@ -235,11 +312,35 @@ export interface FlameSegment {
 
 export const DEFAULT_FLAME_SEGMENTS: FlameSegment[] = [
   { id: 'f1', label: 'System + CLAUDE.md', tokens: 5200, color: '#38bdf8', prunable: false },
-  { id: 'f2', label: '14 Installed SKILL.md Frontmatters', tokens: 18400, color: '#a78bfa', prunable: true },
+  { id: 'f2', label: 'Installed SKILL.md front matter', tokens: 18400, color: '#a78bfa', prunable: true },
   { id: 'f3', label: 'MCP Tool JSON Schemas', tokens: 27600, color: '#f59e0b', prunable: true },
   { id: 'f4', label: 'Unpruned Bash / Test Stdout', tokens: 34200, color: '#f43f5e', prunable: true },
   { id: 'f5', label: 'Active Code Context', tokens: 16800, color: '#10b981', prunable: false },
 ];
+
+export const escapeXml = (text: string) =>
+  text
+    // Characters that XML 1.0 does not allow at all, even escaped.
+    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+export function skillSvg(skills: SkillNode[], conflicts: SkillConflict[]): string {
+  const byId = new Map(skills.map((s) => [s.id, s]));
+  const inConflict = new Set(conflicts.flatMap((c) => [c.skillA, c.skillB]));
+  const edges = skills
+    .flatMap((s) => s.handoffs.map((id) => byId.get(id)).filter((t) => t !== undefined).map((t) => `<line x1="${s.x + 110}" y1="${s.y + 34}" x2="${t.x + 110}" y2="${t.y + 34}" stroke="#a78bfa" stroke-width="2" stroke-opacity="0.7"/>`))
+    .join('');
+  const nodes = skills
+    .map((s) => {
+      const stroke = inConflict.has(s.name) ? '#f59e0b' : '#34d399';
+      return `<g transform="translate(${s.x},${s.y})"><rect width="224" height="72" rx="10" fill="#0F172A" stroke="${stroke}" stroke-width="2"/><text x="12" y="24" fill="#f8fafc" font-family="monospace" font-size="11" font-weight="700">${escapeXml(short(s.name, 30))}</text><text x="12" y="44" fill="#94a3b8" font-family="monospace" font-size="9.5">${escapeXml(short(s.triggers.join(', '), 35))}</text><text x="12" y="61" fill="${stroke}" font-family="monospace" font-size="9">${escapeXml(short(s.source, 36))}</text></g>`;
+    })
+    .join('');
+  const height = Math.max(470, ...skills.map((s) => s.y + 100));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="940" height="${height}" viewBox="0 0 940 ${height}"><rect width="940" height="${height}" fill="#070B14"/>${edges}${nodes}</svg>`;
+}
 
 export const HUD_MODES = ['trace', 'skills', 'guardrail'] as const;
 export type HudMode = (typeof HUD_MODES)[number];
