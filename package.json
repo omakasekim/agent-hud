@@ -1,6 +1,6 @@
 {
   "name": "agent-hud",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
   "description": "Autonomous agent action/RE trace HUD, SKILL.md trigger conflict topology, and Karpathy guardrail diff linter",

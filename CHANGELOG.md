@@ -2,7 +2,7 @@
 
 All notable changes to agent-hud are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-24
 
 ### Added
 - The command line tool now does the work: `lint` checks a diff, `skills` checks a folder of `SKILL.md` files, `trace` summarises a Claude Code transcript and prints a patch that undoes its edits. Before, it printed the branch name and a link.
