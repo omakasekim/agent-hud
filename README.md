@@ -57,7 +57,7 @@ flowchart LR
 - Edits made by shell commands are not recorded as edits and have no revert patch.
 
 ## Development
-Requires Node.js 20.19+ or 22.12+ (Vite 8).
+Requires Node.js 22.18 or newer.
 ```bash
 npm ci
 npm test          # vitest
