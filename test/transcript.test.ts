@@ -39,6 +39,20 @@ const call = (name: string, input: object, result: object, extra: object = {}) =
 const jsonl = (entries: object[]) => entries.map((e) => JSON.stringify(e)).join('\n');
 
 describe('transcript', () => {
+  it('gives the tokens of a reply to its first tool call, also when text comes first and the count grows', () => {
+    const line = (id: string, output_tokens: number, block: object) => ({ type: 'assistant', message: { id, content: [block], usage: { input_tokens: 1, output_tokens } } });
+    const use = (id: string) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } });
+    const report = parseTranscript(jsonl([
+      line('m-text', 3, { type: 'text', text: 'I will look.' }),
+      line('m-text', 3, use('a')),
+      line('m-text', 90, use('b')),
+      line('m-only', 40, { type: 'text', text: 'Done.' }),
+      line('m-next', 20, use('c')),
+    ]));
+    expect(report.session.steps.map((s) => s.tokens)).toEqual([90, 0, 20]);
+    expect(report.outputTokens).toBe(150);
+  });
+
   it('undoes every recorded edit with git apply, whatever the file names and line ends', () => {
     const cwd = join(root, 'p');
     const files: Array<[string, string, string]> = [

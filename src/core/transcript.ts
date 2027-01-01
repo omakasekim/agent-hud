@@ -71,13 +71,16 @@ function revertPatchOf(result: unknown, cwd: string): string | undefined {
   return `${note}--- ${headerPath('a', path)}\n+++ ${headerPath('b', path)}\n${body}`;
 }
 
+/** Output tokens of one reply: those counted so far, those not yet given to a call, and the call that has them. */
+interface Reply { counted: number; waiting: number; call?: HudStep }
+
 const COLORS = ['#38bdf8', '#a78bfa', '#10b981', '#f59e0b', '#f43f5e', '#22d3ee', '#fb923c', '#84cc16', '#94a3b8'];
 const SHOWN_TOOLS = 5;
 
 export function parseTranscript(jsonl: string): TranscriptReport {
   const steps: HudStep[] = [];
   const open = new Map<string, { step: HudStep; at: number; tool: string }>();
-  const usageSeen = new Set<string>();
+  const replies = new Map<string, Reply>();
   const results = new Map<string, number>();
   const chars = { user: 0, assistant: 0, calls: 0 };
   let first = 0;
@@ -106,13 +109,17 @@ export function parseTranscript(jsonl: string): TranscriptReport {
     if (text(entry.cwd)) cwd ||= text(entry.cwd);
     const blocks: unknown[] = Array.isArray(message.content) ? message.content : [{ type: 'text', text: text(message.content) }];
 
-    let tokens = 0;
-    // One reply is stored as several lines that repeat its usage.
+    // One reply is stored as several lines, one per block. Each repeats the usage, and the count can
+    // still grow. Its tokens belong to its first tool call, which often follows a line of text.
     const id = text(message.id);
-    if (entry.type === 'assistant' && isObject(message.usage) && !(id && usageSeen.has(id))) {
-      if (id) usageSeen.add(id);
-      tokens = count(message.usage.output_tokens);
-      outputTokens += tokens;
+    const reply: Reply = replies.get(id) ?? { counted: 0, waiting: 0 };
+    if (id) replies.set(id, reply);
+    if (entry.type === 'assistant' && isObject(message.usage)) {
+      const more = Math.max(0, count(message.usage.output_tokens) - reply.counted);
+      reply.counted += more;
+      outputTokens += more;
+      if (reply.call) reply.call.tokens += more;
+      else reply.waiting += more;
       if (!side && first === 0) {
         first = count(message.usage.input_tokens) + count(message.usage.cache_creation_input_tokens) + count(message.usage.cache_read_input_tokens);
       }
@@ -132,12 +139,13 @@ export function parseTranscript(jsonl: string): TranscriptReport {
           action: text(block.name) || 'tool',
           target: targetOf(input),
           outcome: 'warn',
-          tokens,
+          tokens: reply.waiting,
           durationMs: 0,
           stateKind: 'result',
           statePreview: 'No result is recorded for this call.',
         };
-        tokens = 0;
+        reply.waiting = 0;
+        reply.call ??= step;
         steps.push(step);
         open.set(text(block.id), { step, at, tool: step.action });
         if (!side) chars.calls += JSON.stringify(input).length;

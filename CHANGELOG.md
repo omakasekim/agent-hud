@@ -2,6 +2,13 @@
 
 All notable changes to agent-hud are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Guardrails: with `diff.submodule=log` git shows a moved submodule as one line of text, and `lint` passed it although it was out of scope.
+- Skills: a comment after a quoted name or after `>-` was read as part of the value, so a valid `SKILL.md` was reported as broken. A description that is only a comment, `~` or `null` counted as present.
+- Transcripts: a reply that starts with text or thinking gave its tool calls no tokens, and a token count that grows over the lines of one reply was read too low.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
