@@ -7,17 +7,21 @@ export interface SkillProblem { path: string; detail: string }
 
 type Fields = Record<string, string | string[]>;
 
+/** A value without its quotes and without a comment after it. Empty for YAML's ways to say nothing. */
 function unquote(raw: string): string {
   const s = raw.trim();
-  if (s.length > 1 && s.startsWith('"') && s.endsWith('"')) {
+  const double = /^("(?:[^"\\]|\\.)*")(?:\s+#.*)?$/s.exec(s);
+  if (double) {
     try {
-      return JSON.parse(s) as string;
+      return JSON.parse(double[1]) as string;
     } catch {
-      return s.slice(1, -1);
+      return double[1].slice(1, -1);
     }
   }
-  if (s.length > 1 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
-  return s.replace(/\s#.*$/, '').trimEnd();
+  const single = /^'((?:[^']|'')*)'(?:\s+#.*)?$/s.exec(s);
+  if (single) return single[1].replace(/''/g, "'");
+  const plain = s.replace(/(?:^|\s)#.*$/, '').trimEnd();
+  return /^(?:~|null|Null|NULL)$/.test(plain) ? '' : plain;
 }
 
 /** The part of YAML that front matter uses: strings (plain, quoted, folded, literal) and lists of strings. */
@@ -33,8 +37,8 @@ export function parseFrontmatter(source: string): Fields | null {
     const value = (m[2] ?? '').trim();
     const block: string[] = [];
     while (i + 1 < end && (/^\s/.test(lines[i + 1]) || lines[i + 1] === '' || (value === '' && /^- /.test(lines[i + 1])))) block.push(lines[++i]);
-    const items = block.filter((l) => l.trim() !== '');
-    if (/^[>|][+-]?\d?$/.test(value)) {
+    const items = block.filter((l) => l.trim() !== '' && !(value === '' && /^\s*#/.test(l)));
+    if (/^[>|](?:[+-]?\d?|\d[+-])(?:\s+#.*)?$/.test(value)) {
       const text = block.map((l) => l.trim());
       fields[m[1]] = (value[0] === '|' ? text.join('\n') : text.join(' ').replace(/ {2,}/g, '\n')).trim();
     } else if (value === '' && items.length > 0 && items.every((l) => /^\s*- /.test(l))) {

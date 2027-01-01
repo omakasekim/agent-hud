@@ -12,6 +12,16 @@ describe('SKILL.md files', () => {
     expect(parseFrontmatter('---\nname: open')).toBeNull();
   });
 
+  it('leaves comments out of values, and reads nothing as nothing', () => {
+    const fields = parseFrontmatter(`---\nname: "a-b" # the name\nsingle: 'it''s # here' # note\nfolded: >- # note\n  one\n  two\nbelow:\n  # note\n  text\nnone: # to do\ntilde: ~\nnil: null\nquoted: "null"\n---\n`);
+    expect({ ...fields }).toEqual({ name: 'a-b', single: "it's # here", folded: 'one two', below: 'text', none: '', tilde: '', nil: '', quoted: 'null' });
+    const { problems } = analyzeSkillFiles([
+      { path: 'x/a-b/SKILL.md', text: '---\nname: "a-b" # ok\ndescription: Turns invoices into ledgers\n---' },
+      { path: 'x/empty/SKILL.md', text: '---\nname: empty\ndescription: # to do\n---' },
+    ]);
+    expect(problems.map((p) => `${p.path} ${p.detail.split(',')[0]}`)).toEqual(['x/empty/SKILL.md no description']);
+  });
+
   it('reports what breaks loading, and names used twice', () => {
     const { problems, conflicts } = analyzeSkillFiles([
       skill('good', 'Turns invoices into ledgers'),
