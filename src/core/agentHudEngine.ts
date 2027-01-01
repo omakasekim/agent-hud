@@ -187,6 +187,12 @@ export interface DiffFile {
   added: string[];
 }
 
+/**
+ * A submodule as git shows it with diff.submodule=log, in one line or in two for the same path. With
+ * diff.submodule=diff the changed files inside follow, and they are what counts.
+ */
+const SUBMODULE = /^Submodule (.+?) (?:[0-9a-f]{7,}\.{2,3}[0-9a-f]{7,}|contains (?:untracked|modified) content)/;
+
 /** Files of a unified or git diff, also those without text lines: renames, mode changes, binary files. */
 export function parseDiffFiles(diffText: string): DiffFile[] {
   const lines = diffText.split(/\r?\n/);
@@ -236,6 +242,10 @@ export function parseDiffFiles(diffText: string): DiffFile[] {
       }
       git = null;
       i++;
+    } else if (SUBMODULE.test(line)) {
+      const path = SUBMODULE.exec(line)![1];
+      if (!next.startsWith('diff --git ') && !next.startsWith(`Submodule ${path} `)) files.push((current = { paths: [path], added: [] }));
+      git = null;
     } else if (line.startsWith('+')) {
       current?.added.push(line.slice(1));
     }
