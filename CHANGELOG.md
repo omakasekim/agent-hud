@@ -2,7 +2,7 @@
 
 All notable changes to agent-hud are documented in this file.
 
-## [Unreleased]
+## [0.2.1] - 2027-01-02
 
 ### Fixed
 - Guardrails: with `diff.submodule=log` git shows a moved submodule as one line of text, and `lint` passed it although it was out of scope.
